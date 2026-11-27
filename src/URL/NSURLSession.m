@@ -6,6 +6,8 @@
 //
 
 #import <Foundation/NSURLSession.h>
+#import <Security/Security.h>
+#include <dispatch/dispatch.h>
 #import <Foundation/NSHTTPCookieStorage.h>
 #import <Foundation/NSURLCache.h>
 #import "NSCFURLSession.h"
@@ -245,6 +247,13 @@ static const NSInteger kDefaultMaximumConnectionsPerHost = 6;
 - (BOOL)isMultipath { return NO; }
 - (NSURLSessionTaskMetricsResourceFetchType)resourceFetchType { return NSURLSessionTaskMetricsResourceFetchTypeUnknown; }
 - (NSURLSessionTaskMetricsDomainResolutionProtocol)domainResolutionProtocol { return NSURLSessionTaskMetricsDomainResolutionProtocolUnknown; }
+// Private (WebKit reads them for every transaction): the connection the request went
+// over, its privacy stance (Network.framework's nw_connection_privacy_stance_t: 0 is
+// unknown) and establishment report, and whether the host is an unlisted tracker.
+- (NSUUID *)_connectionIdentifier { return nil; }
+- (int)_privacyStance { return 0; }
+- (id)_establishmentReport { return nil; }
+- (BOOL)_isUnlistedTracker { return NO; }
 
 @end
 
@@ -252,6 +261,22 @@ static const NSInteger kDefaultMaximumConnectionsPerHost = 6;
 @end
 
 @implementation NSURLSessionDownloadTask
+
+// Cancels the download and hands over the data to resume it with later. Darling's
+// downloads cannot be resumed, so the handler gets nil (as on macOS for a download that
+// cannot be resumed), asynchronously.
+- (void)cancelByProducingResumeData:(void (^)(NSData *resumeData))completionHandler
+{
+    [self cancel];
+    if (completionHandler != nil) {
+        void (^handler)(NSData *) = [completionHandler copy];
+        dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+            handler(nil);
+            [handler release];
+        });
+    }
+}
+
 @end
 
 @implementation NSURLSessionUploadTask
@@ -526,6 +551,65 @@ SPI_COPY(NSDictionary *, _socketStreamProperties, set_socketStreamProperties)
     [storage retain];
     [_hstsStorage release];
     _hstsStorage = storage;
+}
+
+@end
+
+// Private methods WebKit's network process calls (Source/WebCore/PAL/pal/spi/cf/
+// CFNetworkSPI.h).
+@implementation NSURLSessionTask (WebKitSPI)
+
+// The task's timing (W3C navigation timing keys); Darling does not measure it yet.
+- (NSDictionary *)_timingData
+{
+    return [NSDictionary dictionary];
+}
+
+// The HTTP connection the task's request went over, for sending pings on it; Darling's
+// tasks do not expose their connection, so the handler gets nil.
+- (void)getUnderlyingHTTPConnectionInfoWithCompletionHandler:(void (^)(id connectionInfo))completionHandler
+{
+    if (completionHandler == nil)
+        return;
+    void (^handler)(id) = [completionHandler copy];
+    dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+        handler(nil);
+        [handler release];
+    });
+}
+
+@end
+
+@implementation NSURLSession (WebKitSPI)
+
+// Evaluates the server trust of a challenge with the system's policy and calls cb on
+// queue with the challenge and the result (noErr when the server is trusted).
++ (void)_strictTrustEvaluate:(NSURLAuthenticationChallenge *)challenge queue:(dispatch_queue_t)queue completionHandler:(void (^)(NSURLAuthenticationChallenge *challenge, OSStatus trustResult))cb
+{
+    if (cb == nil)
+        return;
+    SecTrustRef trust = [[challenge protectionSpace] serverTrust];
+    if (trust != NULL)
+        CFRetain(trust);
+    [challenge retain];
+    void (^handler)(NSURLAuthenticationChallenge *, OSStatus) = [cb copy];
+    dispatch_queue_t target = queue != NULL ? queue : dispatch_get_main_queue();
+    dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+        OSStatus result = errSecNotTrusted;
+        if (trust != NULL) {
+            CFErrorRef error = NULL;
+            if (SecTrustEvaluateWithError(trust, &error))
+                result = noErr;
+            if (error != NULL)
+                CFRelease(error);
+            CFRelease(trust);
+        }
+        dispatch_async(target, ^{
+            handler(challenge, result);
+            [handler release];
+            [challenge release];
+        });
+    });
 }
 
 @end
