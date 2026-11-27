@@ -60,6 +60,8 @@ __attribute__((visibility("hidden")))
     _NSHSTSStorage *_hstsStorage;
     BOOL _ephemeral;
 }
+// Sets the identifier of a background session configuration.
+- (void)_setIdentifier:(NSString *)identifier;
 @end
 
 __attribute__((visibility("hidden")))

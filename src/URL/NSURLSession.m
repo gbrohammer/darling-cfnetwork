@@ -288,6 +288,29 @@ static const NSInteger kDefaultMaximumConnectionsPerHost = 6;
     return [configuration autorelease];
 }
 
+// A background session on macOS hands its transfers to nsurlsessiond, so they go on while the
+// app is not running. Darling has no such daemon: the session runs its transfers in-process
+// like a default one. The configuration is set up as observed on macOS 27.2.1: the default
+// one with the identifier, sessionSendsLaunchEvents YES and no URL cache; a nil identifier
+// raises NSInvalidArgumentException.
++ (NSURLSessionConfiguration *)backgroundSessionConfigurationWithIdentifier:(NSString *)identifier
+{
+    if (identifier == nil)
+        [NSException raise:NSInvalidArgumentException format:@"Background session configuration must have a non-nil identifier"];
+    __NSCFURLSessionConfiguration *configuration = (__NSCFURLSessionConfiguration *)[self defaultSessionConfiguration];
+    [configuration _setIdentifier:identifier];
+    [configuration setSessionSendsLaunchEvents:YES];
+    [configuration setURLCache:nil];
+    return configuration;
+}
+
+// Deprecated since macOS 10.10; macOS logs that and returns the same configuration.
++ (NSURLSessionConfiguration *)backgroundSessionConfiguration:(NSString *)identifier
+{
+    NSLog(@"+backgroundSessionConfiguration: is deprecated. Please use +backgroundSessionConfigurationWithIdentifier: instead");
+    return [self backgroundSessionConfigurationWithIdentifier:identifier];
+}
+
 // ~/Library/HTTPStorages/<bundle identifier or process name>, beside the cookies of the process.
 + (NSURL *)_defaultHSTSStorageURL
 {
@@ -301,6 +324,13 @@ static const NSInteger kDefaultMaximumConnectionsPerHost = 6;
 @end
 
 @implementation __NSCFURLSessionConfiguration
+
+- (void)_setIdentifier:(NSString *)identifier
+{
+    NSString *old = _identifier;
+    _identifier = [identifier copy];
+    [old release];
+}
 
 @synthesize identifier = _identifier;
 @synthesize requestCachePolicy = _requestCachePolicy;

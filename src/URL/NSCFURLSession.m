@@ -321,6 +321,14 @@ static void deliverMetrics(__NSCFURLSession *session, NSURLSessionTask *task, NS
     }];
 }
 
+// The tasks of the session that have not completed, of every kind, in the order they were made.
+- (void)getAllTasksWithCompletionHandler:(void (^)(NSArray<__kindof NSURLSessionTask *> *tasks))completionHandler
+{
+    [self getTasksWithCompletionHandler:^(NSArray *dataTasks, NSArray *uploadTasks, NSArray *downloadTasks) {
+        completionHandler(dataTasks);
+    }];
+}
+
 // Runs the completion handler of flush and reset. Observed on macOS 26.7.3 and 10.14.4 (black-box probe,
 // tests/nsurlsession-reset-flush.m): the handler is called asynchronously on a queue of the session's own, not on
 // the delegate queue, and a nil handler is accepted.
